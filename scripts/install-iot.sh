@@ -489,6 +489,7 @@ DOCDB_IOT_PASS_DEFAULT="$(json_get_value 'DOCDB_IOT_PASS')"
 SYNOLOGY_DB_PASS_DEFAULT="$(json_get_value 'SYNOLOGY_DB_PASS')"
 ROOT_DOMAIN_DEFAULT="$(json_get_value 'ROOT_DOMAIN')"
 GATEKEEPER_SECRET_DEFAULT="$(json_get_value 'GATEKEEPER_SECRET')"
+APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(json_get_value 'APP_STUDIO_PREVIEW_SIGNING_KEY')"
 GITHUB_USERNAME_DEFAULT="$(json_get_value 'GITHUB_USERNAME')"
 DEFAULT_NETWORK_DEFAULT="$(json_get_value 'DEFAULT_NETWORK')"
 IMAGE_NAME_DEFAULT="$(json_get_value 'IMAGE_NAME')"
@@ -516,6 +517,7 @@ NAS_PASSWORD_DEFAULT="$(resolve_default 'DOCDB_NAS_PASSWORD' "$NAS_PASSWORD_DEFA
 DOCDB_IOT_PASS_DEFAULT="$(resolve_default 'DOCDB_IOT_PASS' "$DOCDB_IOT_PASS_DEFAULT")"
 SYNOLOGY_DB_PASS_DEFAULT="$(resolve_default 'SYNOLOGY_DB_PASS' "$SYNOLOGY_DB_PASS_DEFAULT")"
 GATEKEEPER_SECRET_DEFAULT="$(resolve_default 'GATEKEEPER_SECRET' "$(sanitize_loaded_default 'GATEKEEPER_SECRET' "$GATEKEEPER_SECRET_DEFAULT")")"
+APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(resolve_default 'APP_STUDIO_PREVIEW_SIGNING_KEY' "$(sanitize_loaded_default 'APP_STUDIO_PREVIEW_SIGNING_KEY' "$APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT")")"
 
 if [ -z "$SYNOLOGY_DB_PASS_DEFAULT" ]; then
     # Legacy snapshots predate SYNOLOGY_DB_PASS: it used to be derived from the
@@ -528,6 +530,7 @@ if [ -z "$SYNOLOGY_DB_PASS_DEFAULT" ]; then
 fi
 ROOT_DOMAIN_DEFAULT="$(sanitize_loaded_default 'ROOT_DOMAIN' "$ROOT_DOMAIN_DEFAULT")"
 GATEKEEPER_SECRET_DEFAULT="$(sanitize_loaded_default 'GATEKEEPER_SECRET' "$GATEKEEPER_SECRET_DEFAULT")"
+APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(sanitize_loaded_default 'APP_STUDIO_PREVIEW_SIGNING_KEY' "$APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT")"
 GITHUB_USERNAME_DEFAULT="$(sanitize_loaded_default 'GITHUB_USERNAME' "$GITHUB_USERNAME_DEFAULT")"
 DEFAULT_NETWORK_DEFAULT="$(sanitize_loaded_default 'DEFAULT_NETWORK' "$DEFAULT_NETWORK_DEFAULT")"
 IMAGE_NAME_DEFAULT="$(sanitize_loaded_default 'IMAGE_NAME' "$IMAGE_NAME_DEFAULT")"
@@ -559,6 +562,7 @@ if $YES_MODE; then
 
     ROOT_DOMAIN="${ROOT_DOMAIN_DEFAULT:-gormantec.com}"
     GATEKEEPER_SECRET="$GATEKEEPER_SECRET_DEFAULT"
+    APP_STUDIO_PREVIEW_SIGNING_KEY="$APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT"
     GITHUB_USERNAME="${GITHUB_USERNAME_DEFAULT:-gormantec}"
     MQTT_HOST_DEFAULT2="mqtt.$ROOT_DOMAIN"
     MQTT_HOST="${MQTT_HOST_DEFAULT:-$MQTT_HOST_DEFAULT2}"
@@ -581,6 +585,7 @@ if $YES_MODE; then
     echo "  ${GREEN}✓${NC} SYNOLOGY_DB_PASS    = *****"
     echo "  ${GREEN}✓${NC} ROOT_DOMAIN         = $ROOT_DOMAIN"
     echo "  ${GREEN}✓${NC} GATEKEEPER_SECRET   = *****"
+    echo "  ${GREEN}✓${NC} APP_STUDIO_PREVIEW_SIGNING_KEY = $( [ -n "$APP_STUDIO_PREVIEW_SIGNING_KEY" ] && echo '*****' || echo '(not set)' )"
     echo "  ${GREEN}✓${NC} GITHUB_USERNAME     = $GITHUB_USERNAME"
     echo "  ${GREEN}✓${NC} MQTT_HOST           = $MQTT_HOST"
     echo "  ${GREEN}✓${NC} MQTT_PORT           = $MQTT_PORT"
@@ -642,6 +647,7 @@ else
     echo ""
     ROOT_DOMAIN=$(ask "Root domain" "${ROOT_DOMAIN_DEFAULT:-gormantec.com}")
     GATEKEEPER_SECRET=$(ask "Gatekeeper secret" "$GATEKEEPER_SECRET_DEFAULT" "secret")
+    APP_STUDIO_PREVIEW_SIGNING_KEY=$(ask "App Studio preview signing key (optional)" "$APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT" "secret")
     GITHUB_USERNAME=$(ask "GitHub username" "${GITHUB_USERNAME_DEFAULT:-gormantec}")
     MQTT_HOST_DEFAULT2="mqtt.$ROOT_DOMAIN"
     MQTT_HOST=$(ask "MQTT host" "${MQTT_HOST_DEFAULT:-$MQTT_HOST_DEFAULT2}")
@@ -971,7 +977,8 @@ if $IS_ROOT; then
     { "Name": "DOCDB_NAS_PASSWORD", "Value": "$NAS_PASSWORD" },
     { "Name": "DOCDB_IOT_PASS", "Value": "$DOCDB_IOT_PASS" },
     { "Name": "SYNOLOGY_DB_PASS", "Value": "$SYNOLOGY_DB_PASS" },
-    { "Name": "GATEKEEPER_SECRET", "Value": "$GATEKEEPER_SECRET" }
+    { "Name": "GATEKEEPER_SECRET", "Value": "$GATEKEEPER_SECRET" },
+    { "Name": "APP_STUDIO_PREVIEW_SIGNING_KEY", "Value": "$APP_STUDIO_PREVIEW_SIGNING_KEY" }
 ]
 ENVEOF
     chmod 600 "$ENV_FILE" 2>/dev/null || true
@@ -996,7 +1003,8 @@ else
     { "Name": "DOCDB_NAS_PASSWORD", "Value": "$NAS_PASSWORD" },
     { "Name": "DOCDB_IOT_PASS", "Value": "$DOCDB_IOT_PASS" },
     { "Name": "SYNOLOGY_DB_PASS", "Value": "$SYNOLOGY_DB_PASS" },
-    { "Name": "GATEKEEPER_SECRET", "Value": "$GATEKEEPER_SECRET" }
+    { "Name": "GATEKEEPER_SECRET", "Value": "$GATEKEEPER_SECRET" },
+    { "Name": "APP_STUDIO_PREVIEW_SIGNING_KEY", "Value": "$APP_STUDIO_PREVIEW_SIGNING_KEY" }
 ]
 ENVEOF
     echo "  ${GREEN}✓${NC} env.json written to Docker volume"
@@ -1124,6 +1132,7 @@ export MQTT_HOST
 export MQTT_PORT
 export HTTP_PORT
 export GATEKEEPER_SECRET
+export APP_STUDIO_PREVIEW_SIGNING_KEY
 export READ_PACKAGES_GITHUB_PAT
 export GITHUB_TOKEN
 export GITHUB_USERNAME
