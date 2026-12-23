@@ -220,7 +220,7 @@ require_value() {
     name="$1"
     value="$2"
     if [ -z "$value" ] || [ "$value" = "null" ] || [ "$value" = "undefined" ]; then
-        echo "${RED}✗${NC} ${name} is required but has no default. Provide it via env.json or remove -y."
+        echo "${RED}✗${NC} ${name} is required but has no default. Provide it in the bootstrap vault (~/.config/iot/bootstrap.env) or remove -y."
         exit 1
     fi
     echo "$value"
@@ -422,8 +422,8 @@ fi
 # password on every deploy, the server 401'd itself into safe-stop, and the
 # pass ran for hours because compose looked correct.
 #
-# Precedence: vault > env.json > ./.env. env.json is still written at the end
-# (it is the DR artefact) but only from the resolved values.
+# Precedence: bootstrap vault (master secret store copy) for credentials;
+# env.json / ./.env may only supply non-credential config.
 VAULT_FILE="${IOT_VAULT:-}"
 if [ -z "$VAULT_FILE" ]; then
     for _vault_candidate in "$HOME/.config/iot/bootstrap.env" /etc/docker-iot/bootstrap.env; do
@@ -481,15 +481,19 @@ else
     echo "        mkdir -p ~/.config/iot && umask 077 && \$EDITOR ~/.config/iot/bootstrap.env"
 fi
 
-TUNNEL_TOKEN_DEFAULT="$(json_get_value 'TUNNEL_TOKEN')"
-NODE_AUTH_TOKEN_DEFAULT="$(json_get_value 'NODE_AUTH_TOKEN')"
-GITHUB_PAT_DEFAULT="$(json_get_value 'READ_PACKAGES_GITHUB_PAT')"
-NAS_PASSWORD_DEFAULT="$(json_get_value 'DOCDB_NAS_PASSWORD')"
-DOCDB_IOT_PASS_DEFAULT="$(json_get_value 'DOCDB_IOT_PASS')"
-SYNOLOGY_DB_PASS_DEFAULT="$(json_get_value 'SYNOLOGY_DB_PASS')"
+# Credentials come ONLY from the bootstrap vault. The tenant secret store is
+# the master; the vault is its blank-start copy on the Docker host.
+# The Cloudflare tunnel token belongs to the standalone docker-iot-cloudflared
+# tenant stack and is deliberately not needed here.
+NODE_AUTH_TOKEN_DEFAULT="$(vault_get 'NODE_AUTH_TOKEN')"
+GITHUB_PAT_DEFAULT="$(vault_get 'READ_PACKAGES_GITHUB_PAT')"
+NAS_PASSWORD_DEFAULT="$(vault_get 'DOCDB_NAS_PASSWORD')"
+DOCDB_IOT_PASS_DEFAULT="$(vault_get 'DOCDB_IOT_PASS')"
+DOCDB_REDIS_PASSWORD_DEFAULT="$(vault_get 'DOCDB_REDIS_PASSWORD')"
+SYNOLOGY_DB_PASS_DEFAULT="$(vault_get 'SYNOLOGY_DB_PASS')"
+GATEKEEPER_SECRET_DEFAULT="$(vault_get 'GATEKEEPER_SECRET')"
+APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(vault_get 'APP_STUDIO_PREVIEW_SIGNING_KEY')"
 ROOT_DOMAIN_DEFAULT="$(json_get_value 'ROOT_DOMAIN')"
-GATEKEEPER_SECRET_DEFAULT="$(json_get_value 'GATEKEEPER_SECRET')"
-APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(json_get_value 'APP_STUDIO_PREVIEW_SIGNING_KEY')"
 GITHUB_USERNAME_DEFAULT="$(json_get_value 'GITHUB_USERNAME')"
 DEFAULT_NETWORK_DEFAULT="$(json_get_value 'DEFAULT_NETWORK')"
 IMAGE_NAME_DEFAULT="$(json_get_value 'IMAGE_NAME')"
@@ -500,24 +504,6 @@ DOCDB_NAS_SERVER_DEFAULT="$(json_get_value 'DOCDB_NAS_SERVER')"
 DOCDB_NAS_ROOT_DEFAULT="$(json_get_value 'DOCDB_NAS_ROOT')"
 DOCDB_NAS_PROTOCOL_DEFAULT="$(json_get_value 'DOCDB_NAS_PROTOCOL')"
 DOCDB_NAS_USERNAME_DEFAULT="$(json_get_value 'DOCDB_NAS_USERNAME')"
-
-TUNNEL_TOKEN_DEFAULT="$(sanitize_loaded_default 'TUNNEL_TOKEN' "$TUNNEL_TOKEN_DEFAULT")"
-NODE_AUTH_TOKEN_DEFAULT="$(sanitize_loaded_default 'NODE_AUTH_TOKEN' "$NODE_AUTH_TOKEN_DEFAULT")"
-GITHUB_PAT_DEFAULT="$(sanitize_loaded_default 'READ_PACKAGES_GITHUB_PAT' "$GITHUB_PAT_DEFAULT")"
-NAS_PASSWORD_DEFAULT="$(sanitize_loaded_default 'DOCDB_NAS_PASSWORD' "$NAS_PASSWORD_DEFAULT")"
-DOCDB_IOT_PASS_DEFAULT="$(sanitize_loaded_default 'DOCDB_IOT_PASS' "$DOCDB_IOT_PASS_DEFAULT")"
-SYNOLOGY_DB_PASS_DEFAULT="$(sanitize_loaded_default 'SYNOLOGY_DB_PASS' "$SYNOLOGY_DB_PASS_DEFAULT")"
-
-# The vault is authoritative for every bootstrap credential. env.json stays as
-# the disaster-recovery snapshot and is only used where the vault is silent.
-TUNNEL_TOKEN_DEFAULT="$(resolve_default 'TUNNEL_TOKEN' "$TUNNEL_TOKEN_DEFAULT")"
-NODE_AUTH_TOKEN_DEFAULT="$(resolve_default 'NODE_AUTH_TOKEN' "$NODE_AUTH_TOKEN_DEFAULT")"
-GITHUB_PAT_DEFAULT="$(resolve_default 'READ_PACKAGES_GITHUB_PAT' "$GITHUB_PAT_DEFAULT")"
-NAS_PASSWORD_DEFAULT="$(resolve_default 'DOCDB_NAS_PASSWORD' "$NAS_PASSWORD_DEFAULT")"
-DOCDB_IOT_PASS_DEFAULT="$(resolve_default 'DOCDB_IOT_PASS' "$DOCDB_IOT_PASS_DEFAULT")"
-SYNOLOGY_DB_PASS_DEFAULT="$(resolve_default 'SYNOLOGY_DB_PASS' "$SYNOLOGY_DB_PASS_DEFAULT")"
-GATEKEEPER_SECRET_DEFAULT="$(resolve_default 'GATEKEEPER_SECRET' "$(sanitize_loaded_default 'GATEKEEPER_SECRET' "$GATEKEEPER_SECRET_DEFAULT")")"
-APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(resolve_default 'APP_STUDIO_PREVIEW_SIGNING_KEY' "$(sanitize_loaded_default 'APP_STUDIO_PREVIEW_SIGNING_KEY' "$APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT")")"
 
 if [ -z "$SYNOLOGY_DB_PASS_DEFAULT" ]; then
     # Legacy snapshots predate SYNOLOGY_DB_PASS: it used to be derived from the
@@ -551,10 +537,9 @@ echo ""
 echo "${CYAN}── 5. Configuration${NC}"
 
 if $YES_MODE; then
-    echo "  Using defaults from existing env.json (if any)."
+    echo "  Using defaults from the bootstrap vault (non-credential config from env.json)."
     echo ""
 
-    TUNNEL_TOKEN=$(require_value "Cloudflare Tunnel token" "$TUNNEL_TOKEN_DEFAULT")
     GITHUB_PAT=$(require_value "GitHub PAT (read:packages)" "$GITHUB_PAT_DEFAULT")
     NAS_PASSWORD=$(require_value "NAS password" "$NAS_PASSWORD_DEFAULT")
     DOCDB_IOT_PASS=$(require_value "Internal DocDB password" "$DOCDB_IOT_PASS_DEFAULT")
@@ -578,7 +563,6 @@ if $YES_MODE; then
     DOCDB_NAS_PROTOCOL="${DOCDB_NAS_PROTOCOL_DEFAULT:-cifs}"
     DOCDB_NAS_USERNAME="${DOCDB_NAS_USERNAME_DEFAULT:-docker-iot}"
 
-    echo "  ${GREEN}✓${NC} TUNNEL_TOKEN       = *****"
     echo "  ${GREEN}✓${NC} NODE_AUTH_TOKEN     = $( [ -n "$NODE_AUTH_TOKEN" ] && echo '*****' || echo '(not set)' )"
     echo "  ${GREEN}✓${NC} NAS_PASSWORD        = *****"
     echo "  ${GREEN}✓${NC} DOCDB_IOT_PASS      = *****"
@@ -600,14 +584,6 @@ else
     echo "  Press Enter to accept defaults (shown in brackets)."
     echo "  Required fields (no default) must be filled."
     echo ""
-
-    TUNNEL_TOKEN=""
-    while [ -z "$TUNNEL_TOKEN" ]; do
-        TUNNEL_TOKEN=$(ask "Cloudflare Tunnel token" "$TUNNEL_TOKEN_DEFAULT" "secret")
-        if [ -z "$TUNNEL_TOKEN" ]; then
-            echo "  ${RED}⚠  Tunnel token is required${NC}"
-        fi
-    done
 
     GITHUB_PAT=""
     while [ -z "$GITHUB_PAT" ]; do
@@ -958,59 +934,29 @@ if ! docker volume inspect "$VOLUME_NAME" >/dev/null 2>&1; then
     fi
 fi
 
-if $IS_ROOT; then
-    mkdir -p "$(dirname "$ENV_FILE")"
-    cat > "$ENV_FILE" << ENVEOF
-[
-    { "Name": "ROOT_DOMAIN", "Value": "$ROOT_DOMAIN" },
-    { "Name": "TUNNEL_TOKEN", "Value": "$TUNNEL_TOKEN" },
-    { "Name": "NODE_AUTH_TOKEN", "Value": "$NODE_AUTH_TOKEN" },
-    { "Name": "READ_PACKAGES_GITHUB_PAT", "Value": "$GITHUB_PAT" },
-    { "Name": "GITHUB_TOKEN", "Value": "$GITHUB_PAT" },
-    { "Name": "GITHUB_USERNAME", "Value": "$GITHUB_USERNAME" },
-    { "Name": "DEFAULT_NETWORK", "Value": "$DEFAULT_NETWORK" },
-    { "Name": "IMAGE_NAME", "Value": "$IMAGE_NAME" },
-    { "Name": "DOCDB_NAS_SERVER", "Value": "$DOCDB_NAS_SERVER" },
-    { "Name": "DOCDB_NAS_ROOT", "Value": "$DOCDB_NAS_ROOT" },
-    { "Name": "DOCDB_NAS_PROTOCOL", "Value": "$DOCDB_NAS_PROTOCOL" },
-    { "Name": "DOCDB_NAS_USERNAME", "Value": "$DOCDB_NAS_USERNAME" },
-    { "Name": "DOCDB_NAS_PASSWORD", "Value": "$NAS_PASSWORD" },
-    { "Name": "DOCDB_IOT_PASS", "Value": "$DOCDB_IOT_PASS" },
-    { "Name": "SYNOLOGY_DB_PASS", "Value": "$SYNOLOGY_DB_PASS" },
-    { "Name": "GATEKEEPER_SECRET", "Value": "$GATEKEEPER_SECRET" },
-    { "Name": "APP_STUDIO_PREVIEW_SIGNING_KEY", "Value": "$APP_STUDIO_PREVIEW_SIGNING_KEY" }
-]
-ENVEOF
-    chmod 600 "$ENV_FILE" 2>/dev/null || true
-    echo "  ${GREEN}✓${NC} env.json written to $ENV_FILE"
-else
-    # Non-root: write env.json via Docker to bypass host filesystem permissions
-    echo "  Writing env.json via Docker volume..."
-    docker run --rm -i -v docker-iot-data:/data alpine sh -c 'cat > /data/env.json && chmod 600 /data/env.json' << ENVEOF
-[
-    { "Name": "ROOT_DOMAIN", "Value": "$ROOT_DOMAIN" },
-    { "Name": "TUNNEL_TOKEN", "Value": "$TUNNEL_TOKEN" },
-    { "Name": "NODE_AUTH_TOKEN", "Value": "$NODE_AUTH_TOKEN" },
-    { "Name": "READ_PACKAGES_GITHUB_PAT", "Value": "$GITHUB_PAT" },
-    { "Name": "GITHUB_TOKEN", "Value": "$GITHUB_PAT" },
-    { "Name": "GITHUB_USERNAME", "Value": "$GITHUB_USERNAME" },
-    { "Name": "DEFAULT_NETWORK", "Value": "$DEFAULT_NETWORK" },
-    { "Name": "IMAGE_NAME", "Value": "$IMAGE_NAME" },
-    { "Name": "DOCDB_NAS_SERVER", "Value": "$DOCDB_NAS_SERVER" },
-    { "Name": "DOCDB_NAS_ROOT", "Value": "$DOCDB_NAS_ROOT" },
-    { "Name": "DOCDB_NAS_PROTOCOL", "Value": "$DOCDB_NAS_PROTOCOL" },
-    { "Name": "DOCDB_NAS_USERNAME", "Value": "$DOCDB_NAS_USERNAME" },
-    { "Name": "DOCDB_NAS_PASSWORD", "Value": "$NAS_PASSWORD" },
-    { "Name": "DOCDB_IOT_PASS", "Value": "$DOCDB_IOT_PASS" },
-    { "Name": "SYNOLOGY_DB_PASS", "Value": "$SYNOLOGY_DB_PASS" },
-    { "Name": "GATEKEEPER_SECRET", "Value": "$GATEKEEPER_SECRET" },
-    { "Name": "APP_STUDIO_PREVIEW_SIGNING_KEY", "Value": "$APP_STUDIO_PREVIEW_SIGNING_KEY" }
-]
-ENVEOF
-    echo "  ${GREEN}✓${NC} env.json written to Docker volume"
-fi
+# ── 6. Ensure DocDB Swarm secrets exist ───────────────────────────
+# The bootstrap vault / tenant secret store is the master. Create the two
+# Swarm secrets compose.yaml mounts if they are missing; never overwrite an
+# existing secret (rotation is done through the secret store).
+ensure_swarm_secret() {
+    _secret_name="$1"
+    _secret_value="$2"
+    if [ -z "$_secret_value" ] || [ "$_secret_value" = "null" ] || [ "$_secret_value" = "undefined" ]; then
+        echo "  ${YELLOW}⚠${NC}  $_secret_name absent from bootstrap vault — skipping Swarm secret creation"
+        return 0
+    fi
+    if docker secret inspect "$_secret_name" >/dev/null 2>&1; then
+        already "Swarm secret '$_secret_name' exists"
+    else
+        printf '%s' "$_secret_value" | docker secret create "$_secret_name" - >/dev/null
+        echo "  ${GREEN}✓${NC} Swarm secret '$_secret_name' created from bootstrap vault"
+    fi
+}
 
-echo "  ${YELLOW}⚠${NC}  env.json is still required until tenant secrets are confirmed in Secrets Manager"
+ensure_swarm_secret docdb_iot_http_password "$DOCDB_IOT_PASS"
+ensure_swarm_secret docdb_redis_password "$DOCDB_REDIS_PASSWORD_DEFAULT"
+
+echo "  ${GREEN}✓${NC} Bootstrap vault is the credential master — no credentials written to env.json"
 
 sanitize_compose_yaml_for_stack() {
     input_file="$1"
@@ -1053,50 +999,6 @@ sanitize_compose_yaml_for_stack() {
     ' "$input_file" > "$output_file"
 }
 
-strip_legacy_group_network() {
-    input_file="$1"
-    output_file="$2"
-    legacy_network="gormantec-com-default-net"
-
-    awk -v legacy_network="$legacy_network" '
-        function leading_spaces(s, n) {
-            n = match(s, /[^ ]/)
-            return n ? n - 1 : length(s)
-        }
-        {
-            line = $0
-            indent = leading_spaces(line)
-            trimmed = line
-            sub(/^[ ]+/, "", trimmed)
-
-            # Remove service network list entries like "- gormantec-com-default-net".
-            if (trimmed ~ ("^- " legacy_network "[[:space:]]*$")) {
-                next
-            }
-
-            # Drop top-level legacy network definition block.
-            if (skip_legacy_block) {
-                if (indent <= 2) {
-                    skip_legacy_block = 0
-                } else {
-                    next
-                }
-            }
-
-            if (indent == 0) {
-                in_top_networks = (trimmed ~ /^networks:[[:space:]]*$/)
-            }
-
-            if (in_top_networks && indent == 2 && trimmed ~ ("^" legacy_network ":[[:space:]]*$")) {
-                skip_legacy_block = 1
-                next
-            }
-
-            print line
-        }
-    ' "$input_file" > "$output_file"
-}
-
 extract_compose_yaml_from_image() {
     _image="$1"
     _out="$2"
@@ -1125,7 +1027,6 @@ echo "  Deploying docker-iot stack..."
 # Export compose environment variables for docker stack deploy/docker compose
 # These values are substituted by the compose file at deploy time.
 echo "  Exporting compose environment variables..."
-export TUNNEL_TOKEN
 export NODE_AUTH_TOKEN
 export ROOT_DOMAIN
 export MQTT_HOST
@@ -1178,10 +1079,13 @@ if [ ! -s "$STACK_COMPOSE_FILE" ]; then
     exit 1
 fi
 
-TMP_STACK_COMPOSE_FILE="$STACK_COMPOSE_FILE.tmp"
-strip_legacy_group_network "$STACK_COMPOSE_FILE" "$TMP_STACK_COMPOSE_FILE"
-if [ -s "$TMP_STACK_COMPOSE_FILE" ]; then
-    mv "$TMP_STACK_COMPOSE_FILE" "$STACK_COMPOSE_FILE"
+# Tenant group overlay for CFN services (cloudflared, UI). The backend must
+# stay attached so the tunnel can reach docker-iot-server:9090.
+if ! docker network ls --format '{{.Name}}' | grep -q '^gormantec-com-default-net$'; then
+    docker network create --driver overlay --attachable gormantec-com-default-net >/dev/null 2>&1 || true
+    echo "  ${GREEN}✓${NC} Network 'gormantec-com-default-net' created"
+else
+    already "Network 'gormantec-com-default-net' exists"
 fi
 
 # Ensure there is never a parallel docker compose runtime for docker-iot.
@@ -1245,12 +1149,9 @@ echo "${GREEN}============================================${NC}"
 echo "${GREEN}   docker-iot installed!${NC}"
 echo "${GREEN}============================================${NC}"
 echo ""
-echo "  Configuration saved to: $ENV_FILE"
-echo "  ${RED}IMPORTANT:${NC} This file is the DISASTER-RECOVERY snapshot. It is"
-echo "  seeded back into a fresh install, so it must match the bootstrap vault."
-echo "  Rotate credentials in $VAULT_FILE (or ~/.config/iot/bootstrap.env),"
-echo "  never here — the vault wins, and a stale copy here is how the"
-echo "  2026-10-31 safe-stop loop started."
+echo "  Bootstrap vault: $VAULT_FILE (or ~/.config/iot/bootstrap.env)"
+echo "  ${GREEN}✓${NC} Credentials are managed in the tenant secret store; the vault is its"
+echo "     blank-start copy. env.json holds no credentials and is never written here."
 echo ""
 echo "  Useful commands:"
 echo "    docker service ls          # List Swarm services"

@@ -1,69 +1,70 @@
 #!/usr/bin/env python3
-"""Build the docker-iot bootstrap vault from the current env.json + .env.
+"""Maintain the docker-iot bootstrap vault (~/.config/iot/bootstrap.env, 0600).
 
-Writes KEY=value lines to ~/.config/iot/bootstrap.env with mode 0600.
-Never prints values - only key names and a sha256 prefix for comparison.
+The tenant secret store (IoT Secrets Manager) is the master for credentials;
+this vault is its blank-start copy on the Docker host, read by install-iot.sh
+before docker-iot can reach DocumentDB. It is non-destructive: existing values
+are preserved unless .env explicitly supplies a replacement, and it never
+reads credentials out of env.json (env.json holds no credentials).
+
+Never prints values - only key names and presence.
 """
-import json
 import os
 import sys
 
 KEYS = [
-    "TUNNEL_TOKEN",
     "NODE_AUTH_TOKEN",
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "READ_PACKAGES_GITHUB_PAT",
+    "GITHUB_TOKEN_READONLY",
     "DOCDB_NAS_PASSWORD",
-    "GATEKEEPER_SECRET",
     "DOCDB_IOT_PASS",
+    "DOCDB_REDIS_PASSWORD",
     "SYNOLOGY_DB_PASS",
+    "GATEKEEPER_SECRET",
+    "APP_STUDIO_PREVIEW_SIGNING_KEY",
 ]
 
-envjson_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/envjson.json"
-dotenv_path = sys.argv[2] if len(sys.argv) > 2 else "/home/docker/build/docker-iot/.env"
-out_path = os.path.expanduser("~/.config/iot/bootstrap.env")
+dotenv_path = sys.argv[1] if len(sys.argv) > 1 else "/home/docker/build/docker-iot/.env"
+out_path = os.path.expanduser(os.environ.get("IOT_VAULT", "~/.config/iot/bootstrap.env"))
 
-vals = {}
 
-if os.path.exists(envjson_path):
+def read_kv(path):
+    result = {}
+    if not os.path.exists(path):
+        return result
     try:
-        with open(envjson_path) as fh:
-            data = json.load(fh)
-        items = data if isinstance(data, list) else [
-            {"Name": k, "Value": v} for k, v in data.items()
-        ]
-        for entry in items:
-            name = entry.get("Name")
-            if name:
-                vals[name] = entry.get("Value", "")
-    except Exception as exc:  # noqa: BLE001 - report and continue
-        print("  env.json unreadable:", exc)
-
-# The operator's .env wins for any key it defines: it is the file they edit.
-if os.path.exists(dotenv_path):
-    try:
-        with open(dotenv_path) as fh:
-            for line in fh:
-                line = line.strip()
+        with open(path) as fh:
+            for raw in fh:
+                line = raw.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, value = line.split("=", 1)
-                if key in KEYS:
-                    vals[key] = value
-    except Exception as exc:  # noqa: BLE001
-        print("  .env unreadable:", exc)
+                key = key.removeprefix("export ").strip()
+                result[key] = value.strip()
+    except Exception as exc:  # noqa: BLE001 - report and continue
+        print("  unreadable:", path, exc)
+    return result
+
+
+# Existing vault values win over nothing; .env may explicitly refresh a key.
+vals = {}
+if os.path.exists(out_path):
+    vals.update({k: v for k, v in read_kv(out_path).items() if k in KEYS})
+for key, value in read_kv(dotenv_path).items():
+    if key in KEYS and value and value not in ("null", "undefined", key):
+        vals[key] = value
 
 os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
 lines = [
-    "# docker-iot bootstrap credentials - the ONLY maintained copy.",
+    "# docker-iot bootstrap credentials - blank-start copy of the tenant secret store.",
     "# mode 0600. Not in git, not on the NAS share, not inside a Docker volume.",
     "#",
-    "# Read by install-iot.sh, which treats this file as authoritative and",
-    "# treats env.json as non-secret config only. A disaster-recovery restore",
-    "# means putting this file back on the host (or IOT_VAULT=/path/to/file)",
-    "# and re-running the installer.",
+    "# Read by install-iot.sh, which treats this file as authoritative for",
+    "# bootstrap credentials. env.json holds no credentials.",
+    "# The Cloudflare tunnel token lives in the docker-iot-cloudflared tenant stack.",
 ]
 
 fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -79,6 +80,4 @@ os.chmod(out_path, 0o600)
 
 print("  vault written:", out_path)
 for key in KEYS:
-    value = vals.get(key)
-    state = "set" if value else "MISSING"
-    print("    %-26s %s" % (key, state))
+    print("    %-34s %s" % (key, "set" if vals.get(key) else "MISSING"))
