@@ -157,49 +157,6 @@ already() {
     echo "  ${YELLOW}⏭${NC}  $1 (already done)"
 }
 
-json_get_value() {
-    key="$1"
-    printf '%s\n' "$ENV_JSON" | awk -v key="$key" '
-        {
-            # Object format: "ROOT_DOMAIN": "gormantec.com"
-            if (match($0, "^[[:space:]]*\"" key "\"[[:space:]]*:[[:space:]]*\"")) {
-                line = $0
-                sub("^[[:space:]]*\"" key "\"[[:space:]]*:[[:space:]]*\"", "", line)
-                sub("\".*$", "", line)
-                print line
-                exit
-            }
-
-            # Array format entry: supports both pretty-printed and compact one-line objects.
-            if (match($0, "\"Name\"[[:space:]]*:[[:space:]]*\"" key "\"")) {
-                in_entry = 1
-                if (match($0, "\"Value\"[[:space:]]*:[[:space:]]*\"")) {
-                    line = $0
-                    sub("^.*\"Value\"[[:space:]]*:[[:space:]]*\"", "", line)
-                    sub("\".*$", "", line)
-                    print line
-                    exit
-                }
-                next
-            }
-
-            # Array format value line: "Value": "gormantec.com"
-            if (in_entry && match($0, "\"Value\"[[:space:]]*:[[:space:]]*\"")) {
-                line = $0
-                sub("^.*\"Value\"[[:space:]]*:[[:space:]]*\"", "", line)
-                sub("\".*$", "", line)
-                print line
-                exit
-            }
-
-            # End of object without a Value means malformed entry; reset state.
-            if (in_entry && $0 ~ /^[[:space:]]*}[[:space:]]*,?[[:space:]]*$/) {
-                in_entry = 0
-            }
-        }
-    '
-}
-
 sanitize_loaded_default() {
     key="$1"
     value="$2"
@@ -224,71 +181,6 @@ require_value() {
         exit 1
     fi
     echo "$value"
-}
-
-ENV_FILE="/var/lib/docker/volumes/docker-iot-data/_data/env.json"
-
-load_existing_env() {
-    ENV_JSON=""
-
-    # Non-root: use Docker to read the volume (bypasses host filesystem permissions)
-    if ! $IS_ROOT && command -v docker >/dev/null 2>&1 && docker volume inspect docker-iot-data >/dev/null 2>&1; then
-        ENV_JSON="$(docker run --rm -i -v docker-iot-data:/data alpine cat /data/env.json 2>/dev/null || true)"
-        if [ -n "$ENV_JSON" ]; then
-            return
-        fi
-    fi
-
-    # Root: try direct host path first, then Docker volume mountpoint, then docker run
-    if [ -f "$ENV_FILE" ]; then
-        ENV_JSON="$(cat "$ENV_FILE")"
-        return
-    fi
-
-    if command -v docker >/dev/null 2>&1 && docker volume inspect docker-iot-data >/dev/null 2>&1; then
-        mountpoint="$(docker volume inspect docker-iot-data --format '{{.Mountpoint}}' 2>/dev/null || true)"
-        if [ -n "$mountpoint" ] && [ -f "$mountpoint/env.json" ]; then
-            ENV_JSON="$(cat "$mountpoint/env.json")"
-            return
-        fi
-        ENV_JSON="$(docker run --rm -i -v docker-iot-data:/data alpine cat /data/env.json 2>/dev/null || true)"
-        if [ -n "$ENV_JSON" ]; then
-            return
-        fi
-    fi
-
-    # Fallback: try .env file in current dir or script dir, convert to JSON
-    for env_candidate in "./.env" "${SCRIPT_DIR}/.env"; do
-        if [ -f "$env_candidate" ]; then
-            echo "  ${YELLOW}ℹ${NC}  No env.json found — loading from ${env_candidate}"
-            # Convert KEY=VALUE to JSON array format
-            ENV_JSON="["
-            first=true
-            while IFS='=' read -r key value; do
-                # Skip empty lines and comments
-                [ -z "$key" ] && continue
-                case $key in '#'*) continue ;; esac
-                # Strip leading 'export ' if present
-                key="${key#export }"
-                # Trim surrounding whitespace
-                key="$(printf '%s' "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-                # Strip surrounding quotes from value
-                value="$(printf '%s' "$value" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/^"//;s/"$//;s/^'"'"'//;s/'"'"'$//')"
-                # Skip empty keys
-                [ -z "$key" ] && continue
-                if $first; then
-                    first=false
-                else
-                    ENV_JSON="$ENV_JSON,"
-                fi
-                ENV_JSON="$ENV_JSON
-        { \"Name\": \"$key\", \"Value\": \"$value\" }"
-            done < "$env_candidate"
-            ENV_JSON="$ENV_JSON
-    ]"
-            return
-        fi
-    done
 }
 
 # ── 1. Install Docker ───────────────────────────────────────────
@@ -414,16 +306,9 @@ fi
 
 # ── Bootstrap vault ─────────────────────────────────────────────
 # The handful of credentials needed BEFORE docker-iot can reach the tenant
-# secrets store. They need one maintained home that is not inside a Docker
-# volume, because env.json is a disaster-recovery snapshot: restoring it and
-# re-running this installer is a supported path, which also means it may be
-# old. A stale snapshot must never silently outrank the operator's current
-# values - on 2026-10-31 an old env.json re-seeded the pre-rotation DocumentDB
-# password on every deploy, the server 401'd itself into safe-stop, and the
-# pass ran for hours because compose looked correct.
-#
-# Precedence: bootstrap vault (master secret store copy) for credentials;
-# env.json / ./.env may only supply non-credential config.
+# secrets store. The tenant secret store is the master; the vault is its
+# blank-start copy on the Docker host (mode 0600, outside Docker volumes).
+# Non-credential config uses static defaults below, overridable interactively.
 VAULT_FILE="${IOT_VAULT:-}"
 if [ -z "$VAULT_FILE" ]; then
     for _vault_candidate in "$HOME/.config/iot/bootstrap.env" /etc/docker-iot/bootstrap.env; do
@@ -453,31 +338,11 @@ vault_get() {
     printf ''
 }
 
-# Vault wins over env.json; disagreeing sources are reported, not hidden.
-resolve_default() {
-    _rk="$1"
-    _rv_envjson="$2"
-    _rv_vault="$(vault_get "$_rk")"
-    case "$_rv_vault" in
-        ""|"null"|"undefined")
-            printf '%s' "$_rv_envjson"
-            ;;
-        *)
-            if [ -n "$_rv_envjson" ] && [ "$_rv_envjson" != "$_rv_vault" ]; then
-                echo "  ${YELLOW}⚠${NC}  $_rk: vault and env.json disagree — using the vault" >&2
-            fi
-            printf '%s' "$_rv_vault"
-            ;;
-    esac
-}
-
-load_existing_env
-
 if [ -n "$VAULT_FILE" ]; then
     echo "  ${GREEN}✓${NC} Bootstrap vault: $VAULT_FILE"
 else
-    echo "  ${YELLOW}⚠${NC}  No bootstrap vault found — credentials come from env.json only"
-    echo "      Create one so a stale DR snapshot cannot outrank it:"
+    echo "  ${YELLOW}⚠${NC}  No bootstrap vault found — credentials must be provided interactively"
+    echo "      Create one for non-interactive deploys:"
     echo "        mkdir -p ~/.config/iot && umask 077 && \$EDITOR ~/.config/iot/bootstrap.env"
 fi
 
@@ -493,40 +358,31 @@ DOCDB_REDIS_PASSWORD_DEFAULT="$(vault_get 'DOCDB_REDIS_PASSWORD')"
 SYNOLOGY_DB_PASS_DEFAULT="$(vault_get 'SYNOLOGY_DB_PASS')"
 GATEKEEPER_SECRET_DEFAULT="$(vault_get 'GATEKEEPER_SECRET')"
 APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(vault_get 'APP_STUDIO_PREVIEW_SIGNING_KEY')"
-ROOT_DOMAIN_DEFAULT="$(json_get_value 'ROOT_DOMAIN')"
-GITHUB_USERNAME_DEFAULT="$(json_get_value 'GITHUB_USERNAME')"
-DEFAULT_NETWORK_DEFAULT="$(json_get_value 'DEFAULT_NETWORK')"
-IMAGE_NAME_DEFAULT="$(json_get_value 'IMAGE_NAME')"
-MQTT_HOST_DEFAULT="$(json_get_value 'MQTT_HOST')"
-MQTT_PORT_DEFAULT="$(json_get_value 'MQTT_PORT')"
-HTTP_PORT_DEFAULT="$(json_get_value 'HTTP_PORT')"
-DOCDB_NAS_SERVER_DEFAULT="$(json_get_value 'DOCDB_NAS_SERVER')"
-DOCDB_NAS_ROOT_DEFAULT="$(json_get_value 'DOCDB_NAS_ROOT')"
-DOCDB_NAS_PROTOCOL_DEFAULT="$(json_get_value 'DOCDB_NAS_PROTOCOL')"
-DOCDB_NAS_USERNAME_DEFAULT="$(json_get_value 'DOCDB_NAS_USERNAME')"
+# Non-credential config: static defaults (the installer remains interactive
+# for overriding them; no config snapshot is read from a Docker volume).
+ROOT_DOMAIN_DEFAULT="gormantec.com"
+GITHUB_USERNAME_DEFAULT="gormantec"
+DEFAULT_NETWORK_DEFAULT="iot-default-net"
+IMAGE_NAME_DEFAULT="gormantec/docker-iot"
+MQTT_HOST_DEFAULT=""
+MQTT_PORT_DEFAULT=""
+HTTP_PORT_DEFAULT=""
+DOCDB_NAS_SERVER_DEFAULT="synologynas.local"
+DOCDB_NAS_ROOT_DEFAULT="/docker-iot/docker-share"
+DOCDB_NAS_PROTOCOL_DEFAULT="cifs"
+DOCDB_NAS_USERNAME_DEFAULT="docker-iot"
 
 if [ -z "$SYNOLOGY_DB_PASS_DEFAULT" ]; then
-    # Legacy snapshots predate SYNOLOGY_DB_PASS: it used to be derived from the
+    # Legacy vaults predate SYNOLOGY_DB_PASS: it used to be derived from the
     # NAS password on the assumption that they were one credential. They are
     # not, and deriving it silently replaced the correct MariaDB password with
     # the NAS one. Keep the fallback so a genuine DR restore still completes,
     # but say so out loud.
     SYNOLOGY_DB_PASS_DEFAULT="$NAS_PASSWORD_DEFAULT"
-    echo "  ${YELLOW}⚠${NC}  SYNOLOGY_DB_PASS absent from vault and env.json — falling back to the NAS password. Put the real MariaDB password in the vault."
+    echo "  ${YELLOW}⚠${NC}  SYNOLOGY_DB_PASS absent from vault — falling back to the NAS password. Put the real MariaDB password in the vault."
 fi
-ROOT_DOMAIN_DEFAULT="$(sanitize_loaded_default 'ROOT_DOMAIN' "$ROOT_DOMAIN_DEFAULT")"
 GATEKEEPER_SECRET_DEFAULT="$(sanitize_loaded_default 'GATEKEEPER_SECRET' "$GATEKEEPER_SECRET_DEFAULT")"
 APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT="$(sanitize_loaded_default 'APP_STUDIO_PREVIEW_SIGNING_KEY' "$APP_STUDIO_PREVIEW_SIGNING_KEY_DEFAULT")"
-GITHUB_USERNAME_DEFAULT="$(sanitize_loaded_default 'GITHUB_USERNAME' "$GITHUB_USERNAME_DEFAULT")"
-DEFAULT_NETWORK_DEFAULT="$(sanitize_loaded_default 'DEFAULT_NETWORK' "$DEFAULT_NETWORK_DEFAULT")"
-IMAGE_NAME_DEFAULT="$(sanitize_loaded_default 'IMAGE_NAME' "$IMAGE_NAME_DEFAULT")"
-MQTT_HOST_DEFAULT="$(sanitize_loaded_default 'MQTT_HOST' "$MQTT_HOST_DEFAULT")"
-MQTT_PORT_DEFAULT="$(sanitize_loaded_default 'MQTT_PORT' "$MQTT_PORT_DEFAULT")"
-HTTP_PORT_DEFAULT="$(sanitize_loaded_default 'HTTP_PORT' "$HTTP_PORT_DEFAULT")"
-DOCDB_NAS_SERVER_DEFAULT="$(sanitize_loaded_default 'DOCDB_NAS_SERVER' "$DOCDB_NAS_SERVER_DEFAULT")"
-DOCDB_NAS_ROOT_DEFAULT="$(sanitize_loaded_default 'DOCDB_NAS_ROOT' "$DOCDB_NAS_ROOT_DEFAULT")"
-DOCDB_NAS_PROTOCOL_DEFAULT="$(sanitize_loaded_default 'DOCDB_NAS_PROTOCOL' "$DOCDB_NAS_PROTOCOL_DEFAULT")"
-DOCDB_NAS_USERNAME_DEFAULT="$(sanitize_loaded_default 'DOCDB_NAS_USERNAME' "$DOCDB_NAS_USERNAME_DEFAULT")"
 
 if [ -z "$GATEKEEPER_SECRET_DEFAULT" ]; then
     GATEKEEPER_SECRET_DEFAULT=$(openssl rand -hex 32 2>/dev/null || cat /dev/urandom | tr -dc 'a-zA-Z0-9' | head -c64)
@@ -537,7 +393,7 @@ echo ""
 echo "${CYAN}── 5. Configuration${NC}"
 
 if $YES_MODE; then
-    echo "  Using defaults from the bootstrap vault (non-credential config from env.json)."
+    echo "  Using credentials from the bootstrap vault and static non-credential defaults for this host."
     echo ""
 
     GITHUB_PAT=$(require_value "GitHub PAT (read:packages)" "$GITHUB_PAT_DEFAULT")
@@ -879,14 +735,14 @@ else
     echo ""
 fi
 
-# Create env.json directly in the Docker volume mountpoint used by the service.
-# This canonical host path maps to /usr/src/app/data/env.json inside the container.
+# Ensure the persistent data volume used by the service exists.
+# It maps to /usr/src/app/data inside the container and holds CA, device certs,
+# TLS keys, cloudshell keys, Lambda code, app studio and coding-task artifacts.
 #
 # The volume is created NAS-backed when the NAS is configured. This matters:
 # a plain local volume only exists on one node, so a Swarm leadership change
-# silently brings the control plane up with an empty data directory (losing the
-# CA, device certs, TLS keys and env.json). It is also per-node, so a container
-# rescheduled to another node gets a fresh empty directory.
+# silently brings the control plane up with an empty data directory. It is also
+# per-node, so a container rescheduled to another node gets a fresh empty directory.
 VOLUME_NAME="docker-iot-data"
 if ! docker volume inspect "$VOLUME_NAME" >/dev/null 2>&1; then
     _nas_vol_created=false
@@ -956,7 +812,7 @@ ensure_swarm_secret() {
 ensure_swarm_secret docdb_iot_http_password "$DOCDB_IOT_PASS"
 ensure_swarm_secret docdb_redis_password "$DOCDB_REDIS_PASSWORD_DEFAULT"
 
-echo "  ${GREEN}✓${NC} Bootstrap vault is the credential master — no credentials written to env.json"
+echo "  ${GREEN}✓${NC} Bootstrap vault is the credential master — credentials are never written to the data volume"
 
 sanitize_compose_yaml_for_stack() {
     input_file="$1"
@@ -1055,7 +911,7 @@ else
     already "Network '${DEFAULT_NETWORK}' exists"
 fi
 
-# Deploy using compose.yaml from the image, with env.json bind mount
+# Deploy using compose.yaml from the image (data volume and Swarm secrets only)
 COMPOSE_DIR="/opt/docker-iot"
 mkdir -p "$COMPOSE_DIR"
 COMPOSE_FILE="$COMPOSE_DIR/compose.yaml"
@@ -1151,7 +1007,7 @@ echo "${GREEN}============================================${NC}"
 echo ""
 echo "  Bootstrap vault: $VAULT_FILE (or ~/.config/iot/bootstrap.env)"
 echo "  ${GREEN}✓${NC} Credentials are managed in the tenant secret store; the vault is its"
-echo "     blank-start copy. env.json holds no credentials and is never written here."
+echo "     blank-start copy. No credentials are written to the container data volume."
 echo ""
 echo "  Useful commands:"
 echo "    docker service ls          # List Swarm services"
